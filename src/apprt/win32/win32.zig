@@ -194,7 +194,16 @@ pub const ISC_SHOWUICOMPOSITIONWINDOW: isize = 0x80000000;
 
 // IME composition string flags
 pub const GCS_COMPSTR: u32 = 0x0008;
+pub const GCS_COMPATTR: u32 = 0x0010;
+pub const GCS_COMPCLAUSE: u32 = 0x0020;
 pub const GCS_RESULTSTR: u32 = 0x0800;
+
+// GCS_COMPATTR values, one byte per UTF-16 code unit of GCS_COMPSTR
+pub const ATTR_INPUT: u8 = 0x00;
+pub const ATTR_TARGET_CONVERTED: u8 = 0x01;
+pub const ATTR_CONVERTED: u8 = 0x02;
+pub const ATTR_TARGET_NOTCONVERTED: u8 = 0x03;
+pub const ATTR_INPUT_ERROR: u8 = 0x04;
 
 // IME composition form styles
 pub const CFS_POINT: u32 = 0x0002;

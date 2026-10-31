@@ -3106,7 +3106,8 @@ pub fn handleImeComposition(self: *Surface, lparam: isize) bool {
     // core's preedit (underlined, like macOS/GTK) instead of the default
     // floating composition window (suppressed via WM_IME_SETCONTEXT).
     if (flags & w32.GCS_RESULTSTR == 0) {
-        if (flags & w32.GCS_COMPSTR != 0) {
+        // Moving between clauses can change only the attributes.
+        if (flags & (w32.GCS_COMPSTR | w32.GCS_COMPATTR) != 0) {
             self.updateImePreedit();
             return true;
         }
@@ -3189,9 +3190,73 @@ fn updateImePreedit(self: *Surface) void {
     // Worst case 3 bytes of UTF-8 per UTF-16 code unit.
     var buf8: [buf16.len * 3]u8 = undefined;
     const len8 = std.unicode.utf16LeToUtf8(&buf8, buf16[0..n]) catch return;
-    self.core_surface.preeditCallback(if (len8 == 0) null else buf8[0..len8]) catch |err| {
+
+    // Clause attributes; an IME that reports none gets the plain underline.
+    var attrs: [buf16.len]u8 align(2) = undefined;
+    const attr_len = w32.ImmGetCompositionStringW(himc, w32.GCS_COMPATTR, @ptrCast(&attrs), attrs.len);
+    if (comptime std.log.logEnabled(.debug, .win32)) {
+        // Clause boundaries are UTF-16 offsets; logged to diagnose IMEs
+        // whose unselected converted clauses report unexpected attributes.
+        var clauses: [buf16.len + 1]u32 = undefined;
+        const clause_len = w32.ImmGetCompositionStringW(himc, w32.GCS_COMPCLAUSE, @ptrCast(&clauses), @sizeOf(@TypeOf(clauses)));
+        log.debug("ime compattr={any} compclause={any}", .{
+            attrs[0..@min(@as(usize, @intCast(@max(attr_len, 0))), n)],
+            clauses[0 .. @as(usize, @intCast(@max(clause_len, 0))) / 4],
+        });
+    }
+    var underlines: [buf16.len]terminal.Attribute.Underline = undefined;
+    const styled = imeUnderlines(
+        buf16[0..n],
+        if (attr_len > 0) attrs[0..@min(@as(usize, @intCast(attr_len)), n)] else &.{},
+        &underlines,
+    );
+
+    self.core_surface.preeditStyledCallback(if (len8 == 0) null else buf8[0..len8], styled) catch |err| {
         log.warn("preeditCallback failed err={}", .{err});
     };
+}
+
+/// Map GCS_COMPATTR (one byte per UTF-16 code unit) to one underline per
+/// codepoint: a solid line marks the selected clause and every other clause
+/// is dotted, whether converted or not.
+fn imeUnderlines(
+    utf16: []const u16,
+    attrs: []const u8,
+    out: []terminal.Attribute.Underline,
+) []const terminal.Attribute.Underline {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < attrs.len and n < out.len) : (n += 1) {
+        out[n] = switch (attrs[i]) {
+            w32.ATTR_INPUT, w32.ATTR_CONVERTED => .dotted,
+            w32.ATTR_TARGET_CONVERTED, w32.ATTR_TARGET_NOTCONVERTED => .single,
+            w32.ATTR_INPUT_ERROR => .curly,
+            else => .single,
+        };
+        // A surrogate pair is one codepoint; skip its low half.
+        i += if (std.unicode.utf16IsHighSurrogate(utf16[i]) and i + 1 < utf16.len) 2 else 1;
+    }
+    return out[0..n];
+}
+
+test "IME clause attributes map to one underline per codepoint" {
+    const testing = std.testing;
+    // "か" + U+1F415 (surrogate pair) + "ん"
+    const text = [_]u16{ 0x304B, 0xD83D, 0xDC15, 0x3093 };
+    const attrs = [_]u8{ w32.ATTR_CONVERTED, w32.ATTR_TARGET_CONVERTED, w32.ATTR_TARGET_CONVERTED, w32.ATTR_INPUT };
+    var out: [text.len]terminal.Attribute.Underline = undefined;
+    try testing.expectEqualSlices(
+        terminal.Attribute.Underline,
+        &.{ .dotted, .single, .dotted },
+        imeUnderlines(&text, &attrs, &out),
+    );
+    const unconverted = [_]u8{ w32.ATTR_INPUT, w32.ATTR_INPUT, w32.ATTR_INPUT, w32.ATTR_INPUT };
+    try testing.expectEqualSlices(
+        terminal.Attribute.Underline,
+        &.{ .dotted, .dotted, .dotted },
+        imeUnderlines(&text, &unconverted, &out),
+    );
+    try testing.expectEqual(@as(usize, 0), imeUnderlines(&text, &.{}, &out).len);
 }
 
 fn sendImeText(self: *Surface, utf16: []const u16) void {

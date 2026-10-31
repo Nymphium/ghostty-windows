@@ -3692,9 +3692,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 if (cp.joined) continue;
                 const w: usize = if (cp.wide) 2 else 1;
                 if (x + w > cols) break;
-                for (x..x + w) |ux| {
-                    try self.addUnderline(@intCast(ux), y, .single, fg, 255);
-                }
+                if (cp.underline != .none) for (x..x + w) |ux| {
+                    try self.addUnderline(@intCast(ux), y, cp.underline, fg, 255);
+                };
                 x += w;
             }
 

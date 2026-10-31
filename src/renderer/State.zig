@@ -126,6 +126,8 @@ pub const Preedit = struct {
     pub const Codepoint = struct {
         codepoint: u21,
         wide: bool = false,
+        /// Lets an IME distinguish its clauses (e.g. the selected one).
+        underline: terminalpkg.Attribute.Underline = .single,
         /// Continues the grapheme cluster of the previous codepoint and
         /// occupies no cell of its own. `wide` mirrors the cluster's base.
         joined: bool = false,
@@ -133,8 +135,14 @@ pub const Preedit = struct {
 
     /// Decodes UTF-8 `text`, grouping grapheme clusters with the same
     /// segmentation and width rules as the terminal (mode 2027).
-    /// Zero-width clusters are dropped.
-    pub fn init(alloc: Allocator, text: []const u8) !Preedit {
+    /// `underlines[i]` styles the cluster starting at the i-th codepoint;
+    /// codepoints past its end use `.single`. Zero-width clusters are
+    /// dropped.
+    pub fn init(
+        alloc: Allocator,
+        text: []const u8,
+        underlines: []const terminalpkg.Attribute.Underline,
+    ) !Preedit {
         var cps: std.ArrayList(u21) = .empty;
         defer cps.deinit(alloc);
         var it = (try std.unicode.Utf8View.init(text)).iterator();
@@ -150,6 +158,7 @@ pub const Preedit = struct {
             for (cps.items[i..][0..g.len], 0..) |cp, j| try result.append(alloc, .{
                 .codepoint = cp,
                 .wide = g.width >= 2,
+                .underline = if (i < underlines.len) underlines[i] else .single,
                 .joined = j > 0,
             });
         }
@@ -319,11 +328,12 @@ test "preedit init groups grapheme clusters" {
     const p: Preedit = try .init(
         alloc,
         "a\u{1F415}\u{200D}\u{1F9BA}\u{2764}\u{FE0F}b",
+        &.{ .dotted, .single },
     );
     defer p.deinit(alloc);
 
     const expected = [_]Preedit.Codepoint{
-        .{ .codepoint = 'a' },
+        .{ .codepoint = 'a', .underline = .dotted },
         .{ .codepoint = 0x1F415, .wide = true },
         .{ .codepoint = 0x200D, .wide = true, .joined = true },
         .{ .codepoint = 0x1F9BA, .wide = true, .joined = true },
@@ -339,7 +349,7 @@ test "preedit init drops leading zero-width cluster" {
     const testing = std.testing;
     const alloc = testing.allocator;
 
-    const p: Preedit = try .init(alloc, "\u{0301}a");
+    const p: Preedit = try .init(alloc, "\u{0301}a", &.{});
     defer p.deinit(alloc);
     try testing.expectEqualSlices(
         Preedit.Codepoint,
@@ -381,7 +391,7 @@ test "preedit layoutRow matches the terminal's cells" {
     try state.update(alloc, &t);
     const want = state.row_data.get(0).cells.slice();
 
-    const p: Preedit = try .init(alloc, text);
+    const p: Preedit = try .init(alloc, text, &.{});
     defer p.deinit(alloc);
     var cells: std.MultiArrayList(terminalpkg.RenderState.Cell) = .empty;
     defer cells.deinit(alloc);

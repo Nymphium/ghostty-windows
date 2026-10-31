@@ -2938,6 +2938,16 @@ fn balancePaddingIfNeeded(self: *Surface) void {
 ///
 /// The preedit input must be UTF-8 encoded.
 pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8) !void {
+    return self.preeditStyledCallback(preedit_, &.{});
+}
+
+/// Like preeditCallback, but `underlines[i]` styles the i-th codepoint of
+/// the preedit text. Codepoints past the end of `underlines` use `.single`.
+pub fn preeditStyledCallback(
+    self: *Surface,
+    preedit_: ?[]const u8,
+    underlines: []const terminal.Attribute.Underline,
+) !void {
     // log.debug("text preeditCallback value={any}", .{preedit_});
 
     // Crash metadata in case we crash in here
@@ -2974,7 +2984,7 @@ pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8) !void {
         return;
     };
 
-    const preedit: rendererpkg.State.Preedit = try .init(self.alloc, text);
+    const preedit: rendererpkg.State.Preedit = try .init(self.alloc, text, underlines);
 
     // If we have no codepoints, then we're done.
     if (preedit.codepoints.len == 0) {
