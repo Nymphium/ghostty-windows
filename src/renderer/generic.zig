@@ -2933,22 +2933,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // Setup our preedit text.
             if (preedit) |preedit_v| preedit: {
                 const range = preedit_range orelse break :preedit;
-                var x = range.x[0];
-                for (preedit_v.codepoints[range.cp_offset..]) |cp| {
-                    self.addPreeditCell(
-                        cp,
-                        .{ .x = x, .y = range.y },
-                        state.colors.foreground,
-                    ) catch |err| {
-                        log.warn("error building preedit cell, will be invalid x={} y={}, err={}", .{
-                            x,
-                            range.y,
-                            err,
-                        });
-                    };
-
-                    x += if (cp.wide) 2 else 1;
-                }
+                self.addPreedit(
+                    preedit_v.codepoints[range.cp_offset..],
+                    range.x[0],
+                    range.y,
+                    row_cells[range.y].items(.raw),
+                    state.colors.foreground,
+                ) catch |err| {
+                    log.warn("error building preedit cells, will be invalid y={} err={}", .{
+                        range.y,
+                        err,
+                    });
+                };
             }
 
             // Update that our cells rebuilt
@@ -3663,49 +3659,62 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             }, cursor_style);
         }
 
-        fn addPreeditCell(
+        /// Shapes the preedit like a terminal row so that grapheme
+        /// clusters (ZWJ emoji sequences, VS16) and font features render
+        /// as they will once committed.
+        fn addPreedit(
             self: *Self,
-            cp: renderer.State.Preedit.Codepoint,
-            coord: terminal.Coordinate,
-            screen_fg: terminal.color.RGB,
+            codepoints: []const renderer.State.Preedit.Codepoint,
+            start: terminal.size.CellCountInt,
+            y: terminal.size.CellCountInt,
+            row_raws: []const terminal.page.Cell,
+            fg: terminal.color.RGB,
         ) !void {
-            // Render the glyph for our preedit text
-            const render_ = self.font_grid.renderCodepoint(
-                self.alloc,
-                @intCast(cp.codepoint),
-                .regular,
-                .text,
-                .{
-                    .grid_metrics = self.grid_metrics,
-                    .thicken = self.config.font_thicken,
-                    .thicken_strength = self.config.font_thicken_strength,
-                },
-            ) catch |err| {
-                log.warn("error rendering preedit glyph err={}", .{err});
-                return;
-            };
-            const render = render_ orelse {
-                log.warn("failed to find font for preedit codepoint={X}", .{cp.codepoint});
-                return;
-            };
+            // The row is laid out at its real columns so that addGlyph and
+            // constraintWidth see the same neighbours as committed text.
+            const cols: terminal.size.CellCountInt = @intCast(row_raws.len);
+            var cells: std.MultiArrayList(terminal.RenderState.Cell) = .empty;
+            defer cells.deinit(self.alloc);
+            try cells.resize(self.alloc, cols);
+            const cps = try self.alloc.alloc(u21, codepoints.len);
+            defer self.alloc.free(cps);
+            const end = renderer.State.Preedit.layoutRow(codepoints, start, cps, cells.slice());
 
-            // Add our text
-            try self.cells.add(self.alloc, .text, .{
-                .atlas = .grayscale,
-                .grid_pos = .{ @intCast(coord.x), @intCast(coord.y) },
-                .color = .{ screen_fg.r, screen_fg.g, screen_fg.b, 255 },
-                .glyph_pos = .{ render.glyph.atlas_x, render.glyph.atlas_y },
-                .glyph_size = .{ render.glyph.width, render.glyph.height },
-                .bearings = .{
-                    @intCast(render.glyph.offset_x),
-                    @intCast(render.glyph.offset_y),
-                },
+            // constraintWidth also looks at the cell after the preedit, which
+            // still shows the real row. Only addGlyph sees it: shaping it
+            // here would draw that cell twice.
+            const glyph_raws = try self.alloc.dupe(terminal.page.Cell, cells.items(.raw));
+            defer self.alloc.free(glyph_raws);
+            if (end < cols) glyph_raws[end] = row_raws[end];
+
+            var x: usize = start;
+            for (codepoints) |cp| {
+                if (cp.joined) continue;
+                const w: usize = if (cp.wide) 2 else 1;
+                if (x + w > cols) break;
+                for (x..x + w) |ux| {
+                    try self.addUnderline(@intCast(ux), y, .single, fg, 255);
+                }
+                x += w;
+            }
+
+            var run_iter = self.font_shaper.runIterator(.{
+                .grid = self.font_grid,
+                .cells = cells.slice(),
             });
-
-            // Add underline
-            try self.addUnderline(@intCast(coord.x), @intCast(coord.y), .single, screen_fg, 255);
-            if (cp.wide and coord.x < self.cells.size.columns - 1) {
-                try self.addUnderline(@intCast(coord.x + 1), @intCast(coord.y), .single, screen_fg, 255);
+            while (try run_iter.next(self.alloc)) |run| {
+                for (try self.font_shaper.shape(run)) |shaper_cell| {
+                    try self.addGlyph(
+                        @intCast(run.offset + shaper_cell.x),
+                        y,
+                        cols,
+                        glyph_raws,
+                        shaper_cell,
+                        run,
+                        fg,
+                        255,
+                    );
+                }
             }
         }
 

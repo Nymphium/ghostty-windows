@@ -9,6 +9,7 @@ const Inspector = @import("../inspector/main.zig").Inspector;
 const terminalpkg = @import("../terminal/main.zig");
 const inputpkg = @import("../input.zig");
 const renderer = @import("../renderer.zig");
+const unicode = @import("../unicode/main.zig");
 
 /// The mutex that must be held while reading any of the data in the
 /// members of this state. Note that the state itself is NOT protected
@@ -125,7 +126,36 @@ pub const Preedit = struct {
     pub const Codepoint = struct {
         codepoint: u21,
         wide: bool = false,
+        /// Continues the grapheme cluster of the previous codepoint and
+        /// occupies no cell of its own. `wide` mirrors the cluster's base.
+        joined: bool = false,
     };
+
+    /// Decodes UTF-8 `text`, grouping grapheme clusters with the same
+    /// segmentation and width rules as the terminal (mode 2027).
+    /// Zero-width clusters are dropped.
+    pub fn init(alloc: Allocator, text: []const u8) !Preedit {
+        var cps: std.ArrayList(u21) = .empty;
+        defer cps.deinit(alloc);
+        var it = (try std.unicode.Utf8View.init(text)).iterator();
+        while (it.nextCodepoint()) |cp| try cps.append(alloc, cp);
+
+        var result: std.ArrayList(Codepoint) = .empty;
+        errdefer result.deinit(alloc);
+        var i: usize = 0;
+        while (i < cps.items.len) {
+            const g = unicode.graphemeWidth(u21, cps.items[i..]);
+            defer i += g.len;
+            if (g.width == 0) continue;
+            for (cps.items[i..][0..g.len], 0..) |cp, j| try result.append(alloc, .{
+                .codepoint = cp,
+                .wide = g.width >= 2,
+                .joined = j > 0,
+            });
+        }
+
+        return .{ .codepoints = try result.toOwnedSlice(alloc) };
+    }
 
     /// Deinit this preedit that was cre
     pub fn deinit(self: *const Preedit, alloc: Allocator) void {
@@ -139,10 +169,56 @@ pub const Preedit = struct {
         };
     }
 
+    /// Lays `codepoints` out as a terminal row starting at column `start`,
+    /// in the same cell form the terminal writes for committed text, so
+    /// the row can go through the normal shaping path. `cps` must have
+    /// room for every codepoint; graphemes in `cells` point into it.
+    /// Clusters that would cross the end of the row are dropped. Returns
+    /// the column just past the last laid out cluster.
+    pub fn layoutRow(
+        codepoints: []const Codepoint,
+        start: usize,
+        cps: []u21,
+        cells: std.MultiArrayList(terminalpkg.RenderState.Cell).Slice,
+    ) usize {
+        const raws = cells.items(.raw);
+        const graphemes = cells.items(.grapheme);
+        @memset(raws, .init(0));
+        @memset(graphemes, &.{});
+        @memset(cells.items(.style), .{});
+        for (codepoints, cps[0..codepoints.len]) |cp, *out| out.* = cp.codepoint;
+
+        var x = start;
+        var i: usize = 0;
+        while (i < codepoints.len) {
+            const base = codepoints[i];
+            var end = i + 1;
+            while (end < codepoints.len and codepoints[end].joined) end += 1;
+            defer i = end;
+
+            const w: usize = if (base.wide) 2 else 1;
+            if (x + w > raws.len) break;
+
+            raws[x] = .init(base.codepoint);
+            if (end > i + 1) {
+                raws[x].content_tag = .codepoint_grapheme;
+                graphemes[x] = cps[i + 1 .. end];
+            }
+            if (base.wide) {
+                raws[x].wide = .wide;
+                raws[x + 1].wide = .spacer_tail;
+            }
+            x += w;
+        }
+
+        return x;
+    }
+
     /// The width in cells of all codepoints in the preedit.
     pub fn width(self: *const Preedit) usize {
         var result: usize = 0;
         for (self.codepoints) |cp| {
+            if (cp.joined) continue;
             result += if (cp.wide) 2 else 1;
         }
 
@@ -174,6 +250,7 @@ pub const Preedit = struct {
             for (0..self.codepoints.len) |i| {
                 const reverse_i = self.codepoints.len - i - 1;
                 const cp = self.codepoints[reverse_i];
+                if (cp.joined) continue;
                 w += if (cp.wide) 2 else 1;
                 if (w > max_width) {
                     break :width .{ w, reverse_i };
@@ -232,4 +309,97 @@ test "preedit range shifts left at right edge" {
     try testing.expectEqual(@as(terminalpkg.size.CellCountInt, 8), range.start);
     try testing.expectEqual(@as(terminalpkg.size.CellCountInt, 9), range.end);
     try testing.expectEqual(@as(usize, 0), range.cp_offset);
+}
+
+test "preedit init groups grapheme clusters" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // a, 🐕 ZWJ 🦺, ❤ VS16, b
+    const p: Preedit = try .init(
+        alloc,
+        "a\u{1F415}\u{200D}\u{1F9BA}\u{2764}\u{FE0F}b",
+    );
+    defer p.deinit(alloc);
+
+    const expected = [_]Preedit.Codepoint{
+        .{ .codepoint = 'a' },
+        .{ .codepoint = 0x1F415, .wide = true },
+        .{ .codepoint = 0x200D, .wide = true, .joined = true },
+        .{ .codepoint = 0x1F9BA, .wide = true, .joined = true },
+        .{ .codepoint = 0x2764, .wide = true },
+        .{ .codepoint = 0xFE0F, .wide = true, .joined = true },
+        .{ .codepoint = 'b' },
+    };
+    try testing.expectEqualSlices(Preedit.Codepoint, &expected, p.codepoints);
+    try testing.expectEqual(@as(usize, 6), p.width());
+}
+
+test "preedit init drops leading zero-width cluster" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const p: Preedit = try .init(alloc, "\u{0301}a");
+    defer p.deinit(alloc);
+    try testing.expectEqualSlices(
+        Preedit.Codepoint,
+        &.{.{ .codepoint = 'a' }},
+        p.codepoints,
+    );
+}
+
+test "preedit range never starts inside a cluster" {
+    const testing = std.testing;
+
+    // 🐕 ZWJ 🦺 x: 3 cells into 2 must drop the whole emoji cluster.
+    const p: Preedit = .{ .codepoints = &.{
+        .{ .codepoint = 0x1F415, .wide = true },
+        .{ .codepoint = 0x200D, .wide = true, .joined = true },
+        .{ .codepoint = 0x1F9BA, .wide = true, .joined = true },
+        .{ .codepoint = 'x' },
+    } };
+    try testing.expectEqual(@as(usize, 3), p.width());
+    const range = p.range(0, 1);
+    try testing.expect(!p.codepoints[range.cp_offset].joined);
+}
+
+test "preedit layoutRow matches the terminal's cells" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    const text = "a\u{2764}\u{FE0F}\u{1F415}\u{200D}\u{1F9BA}b";
+    const cols = 10;
+
+    var t = try terminalpkg.Terminal.init(io, alloc, .{ .cols = cols, .rows = 1 });
+    defer t.deinit(alloc);
+    t.modes.set(.grapheme_cluster, true);
+    var s = t.vtStream();
+    defer s.deinit();
+    s.nextSlice("\x1b[3G" ++ text);
+    var state: terminalpkg.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+    const want = state.row_data.get(0).cells.slice();
+
+    const p: Preedit = try .init(alloc, text);
+    defer p.deinit(alloc);
+    var cells: std.MultiArrayList(terminalpkg.RenderState.Cell) = .empty;
+    defer cells.deinit(alloc);
+    try cells.resize(alloc, cols);
+    var cps: [16]u21 = undefined;
+    try testing.expectEqual(@as(usize, 2 + 6), Preedit.layoutRow(p.codepoints, 2, &cps, cells.slice()));
+    const got = cells.slice();
+
+    for (0..cols) |x| {
+        const w = want.items(.raw)[x];
+        const g = got.items(.raw)[x];
+        try testing.expectEqual(w.codepoint(), g.codepoint());
+        try testing.expectEqual(w.wide, g.wide);
+        try testing.expectEqual(w.hasGrapheme(), g.hasGrapheme());
+        if (w.hasGrapheme()) try testing.expectEqualSlices(
+            u21,
+            want.items(.grapheme)[x],
+            got.items(.grapheme)[x],
+        );
+    }
 }
