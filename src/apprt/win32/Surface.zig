@@ -2587,6 +2587,11 @@ fn handleKeyEventWithNative(
     // key_event_produced_text flag so WM_CHAR is allowed through.
     if (vk == w32.VK_PACKET) return;
 
+    // IME toggle keys produce no character (ToUnicode returns 0). As a
+    // Win32 input record with UnicodeChar 0, PSReadLine reads them as
+    // Ctrl+@ and inserts '@', so never forward them, in either direction.
+    if (isImeToggleVk(vk)) return;
+
     // Determine left/right for modifier keys using the extended key flag
     // (bit 24 of lparam) and specific left/right VK codes.
     const extended = (lparam & (1 << 24)) != 0;
@@ -3825,6 +3830,36 @@ fn isModifierVk(vk: u16) bool {
         => true,
         else => false,
     };
+}
+
+/// Keys that only switch the IME mode on JIS keyboards. They produce no
+/// character, so forwarding them only reaches the app as a NUL key.
+fn isImeToggleVk(vk: u16) bool {
+    return switch (vk) {
+        0x15, // VK_KANA
+        0x16, // VK_IME_ON
+        0x19, // VK_KANJI (Hankaku/Zenkaku with the IME on)
+        0x1A, // VK_IME_OFF
+        0x1C, // VK_CONVERT (Henkan)
+        0x1D, // VK_NONCONVERT (Muhenkan)
+        0xF0, // VK_OEM_ATTN (Eisu)
+        0xF2, // VK_OEM_COPY (Katakana/Hiragana)
+        0xF3, // VK_OEM_AUTO (Hankaku/Zenkaku)
+        0xF4, // VK_OEM_ENLW (Hankaku/Zenkaku)
+        => true,
+        else => false,
+    };
+}
+
+test "IME toggle keys are not forwarded" {
+    const testing = std.testing;
+    for ([_]u16{ 0x15, 0x16, 0x19, 0x1A, 0x1C, 0x1D, 0xF0, 0xF2, 0xF3, 0xF4 }) |vk| {
+        try testing.expect(isImeToggleVk(vk));
+    }
+    // Ordinary keys, including the JIS '@' key (VK_OEM_3), pass through.
+    for ([_]u16{ 0x41, 0xC0 }) |vk| {
+        try testing.expect(!isImeToggleVk(vk));
+    }
 }
 
 /// Map a Win32 virtual key code to a Ghostty input.Key.
