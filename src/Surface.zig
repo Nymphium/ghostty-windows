@@ -755,6 +755,10 @@ pub fn init(
         // Termio.init takes ownership of the config only on success.
         var io_config = try termio.Termio.DerivedConfig.init(alloc, config);
         errdefer io_config.deinit();
+        // changeConditionalState returns null when the config has no
+        // conditionals, leaving `config` with the default state. Reports
+        // (e.g. CSI ? 996 n) must still reflect the real state.
+        io_config.conditional_state = self.config_conditional_state;
         try termio.Termio.init(&self.io, alloc, .{
             .size = size,
             .full_config = config,
@@ -2078,6 +2082,8 @@ pub fn updateConfig(
     errdefer self.alloc.destroy(termio_config_ptr);
     termio_config_ptr.* = try termio.Termio.DerivedConfig.init(self.alloc, config);
     errdefer termio_config_ptr.deinit();
+    // See init: `config` may carry the default conditional state.
+    termio_config_ptr.conditional_state = self.config_conditional_state;
 
     if (self.renderer_thread.mailbox.push(
         global.io(),
