@@ -6,6 +6,7 @@ const terminal = @import("../terminal/main.zig");
 const renderer = @import("../renderer.zig");
 const shaderpkg = renderer.Renderer.API.shaders;
 const symbols = @import("../unicode/symbols_table.zig").table;
+const unicode = @import("../unicode/main.zig");
 
 const CellTextRow = std.ArrayList(shaderpkg.CellText);
 
@@ -265,6 +266,11 @@ pub fn constraintWidth(
     // space, and if the previous glyph wasn't also a symbol. So if this
     // codepoint isn't a symbol then we can return the grid width.
     if (!isSymbol(cp)) return grid_width;
+
+    // Pictographs such as U+2764 render from emoji fonts whose glyphs are
+    // wide; letting them spill into a following space makes them change
+    // size with their neighbour, so keep them in their own cell.
+    if (unicode.table.get(cp).grapheme_break == .extended_pictographic) return grid_width;
 
     // If we are at the end of the screen it must be constrained to one cell.
     if (x == cols - 1) return 1;
@@ -586,6 +592,19 @@ test "Cell constraint widths" {
             state.cols,
         ));
     }
+    // emoji-property symbol->space and ->nothing: 1, like committed text
+    // next to a letter, so its size never depends on what follows.
+    inline for (.{ "\u{2764} z", "\u{2764}" }) |text| {
+        t.fullReset();
+        s.nextSlice(text);
+        try state.update(alloc, &t);
+        try testing.expectEqual(1, constraintWidth(
+            state.row_data.get(0).cells.items(.raw),
+            0,
+            state.cols,
+        ));
+    }
+
     // symbol->no-break space: 1
     {
         t.fullReset();
