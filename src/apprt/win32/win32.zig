@@ -198,6 +198,8 @@ pub const GCS_RESULTSTR: u32 = 0x0800;
 
 // IME composition form styles
 pub const CFS_POINT: u32 = 0x0002;
+pub const CFS_CANDIDATEPOS: u32 = 0x0040;
+pub const CFS_EXCLUDE: u32 = 0x0080;
 
 // Virtual key codes
 pub const VK_PROCESSKEY: u16 = 0xE5;
@@ -1125,6 +1127,13 @@ pub const COMPOSITIONFORM = extern struct {
     rcArea: RECT,
 };
 
+pub const CANDIDATEFORM = extern struct {
+    dwIndex: u32,
+    dwStyle: u32,
+    ptCurrentPos: POINT,
+    rcArea: RECT,
+};
+
 pub extern "imm32" fn ImmGetContext(
     hWnd: HWND,
 ) callconv(.winapi) ?HIMC;
@@ -1153,6 +1162,11 @@ pub extern "imm32" fn ImmGetCompositionStringW(
 pub extern "imm32" fn ImmSetCompositionWindow(
     hIMC: HIMC,
     lpCompForm: *const COMPOSITIONFORM,
+) callconv(.winapi) i32;
+
+pub extern "imm32" fn ImmSetCandidateWindow(
+    hIMC: HIMC,
+    lpCandidate: *const CANDIDATEFORM,
 ) callconv(.winapi) i32;
 
 // -----------------------------------------------------------------------

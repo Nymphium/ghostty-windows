@@ -3233,15 +3233,18 @@ fn positionImeWindow(self: *Surface) void {
     const himc = w32.ImmGetContext(hwnd) orelse return;
     defer _ = w32.ImmReleaseContext(hwnd, himc);
 
-    // Use the core surface's imePoint() which calculates the cursor
-    // position in pixels from the terminal grid, accounting for padding
-    // and content scale.
-    var pos = w32.POINT{ .x = 0, .y = 0 };
+    // The core's IME point is the bottom-center of the cursor cell. Use a
+    // unit scale because Win32 client coordinates are physical pixels.
+    var cell = w32.RECT{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
     if (self.core_surface_ready) {
-        const ime_pos = self.core_surface.imePoint();
-        pos.x = @intFromFloat(ime_pos.x);
-        pos.y = @intFromFloat(ime_pos.y);
+        const ime_pos = self.core_surface.imePointScaled(.{ .x = 1, .y = 1 });
+        const cell_width: i32 = @intCast(self.core_surface.size.cell.width);
+        cell.left = @as(i32, @intFromFloat(ime_pos.x)) - @divTrunc(cell_width, 2);
+        cell.right = cell.left + cell_width;
+        cell.bottom = @intFromFloat(ime_pos.y);
+        cell.top = cell.bottom - @as(i32, @intFromFloat(ime_pos.height));
     }
+    const pos = w32.POINT{ .x = cell.left, .y = cell.bottom };
 
     const cf = w32.COMPOSITIONFORM{
         .dwStyle = w32.CFS_POINT,
@@ -3249,6 +3252,17 @@ fn positionImeWindow(self: *Surface) void {
         .rcArea = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
     };
     _ = w32.ImmSetCompositionWindow(himc, &cf);
+
+    // Anchor the candidate list below the cursor cell without covering it,
+    // as Chromium's ImeInput does. Some IMEs (e.g. Google Japanese Input)
+    // never place it from the composition form alone.
+    const cand = w32.CANDIDATEFORM{
+        .dwIndex = 0,
+        .dwStyle = w32.CFS_EXCLUDE,
+        .ptCurrentPos = pos,
+        .rcArea = cell,
+    };
+    _ = w32.ImmSetCandidateWindow(himc, &cand);
 }
 
 // -----------------------------------------------------------------------
