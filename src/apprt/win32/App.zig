@@ -370,13 +370,17 @@ pub fn requestColorSchemeSync(self: *App) void {
     self.wakeup();
 }
 
+// Surfaces go first: the app event reloads every surface's config, and
+// termio sends a mode 2031 report on each reload, so a surface still on the
+// old scheme would report it and an app re-querying OSC 11 on that report
+// would cache the old background.
 fn syncColorScheme(self: *App) !void {
     self.color_scheme_sync_pending = false;
     const scheme: apprt.ColorScheme = if (self.windowThemeIsDark()) .dark else .light;
-    try self.core_app.colorSchemeEvent(self, scheme);
     for (self.core_app.surfaces.items) |surface| {
         if (surface.core_surface_ready) try surface.core_surface.colorSchemeCallback(scheme);
     }
+    try self.core_app.colorSchemeEvent(self, scheme);
 }
 
 test "window theme session action applies the conditional theme and isolates surface config" {
